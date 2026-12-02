@@ -336,7 +336,7 @@
       const lastRaw = localStorage.getItem(LAST_ACTIVITY_KEY);
       if (!lastRaw) return false;
       const lastTs = Number(lastRaw);
-      if (!Number.isFinite(lastTs)) return false;
+      if (!Number.isFinite(lastTs) || lastTs <= 0) return false;
       return (Date.now() - lastTs) >= IDLE_TIMEOUT_MS;
     }
 
@@ -360,9 +360,7 @@
 
     function startIdleWatcher() {
       stopIdleWatcher();
-      if (!localStorage.getItem(LAST_ACTIVITY_KEY)) {
-        localStorage.setItem(LAST_ACTIVITY_KEY, String(Date.now()));
-      }
+      localStorage.setItem(LAST_ACTIVITY_KEY, String(Date.now()));
       idleCheckInterval = setInterval(async () => {
         if (!isAuthorized) return;
         if (hasExceededIdleTimeout()) {
@@ -379,6 +377,8 @@
       if (document.visibilityState === "visible" && isAuthorized) {
         if (hasExceededIdleTimeout()) {
           await performAutoLogoutDueToInactivity();
+        } else {
+          recordUserActivity();
         }
       }
     });
@@ -403,14 +403,18 @@
     }
 
     function showProtectedDashboard(email) {
+      const wasAuthorized = isAuthorized;
       isAuthorized = true;
+      localStorage.setItem(LAST_ACTIVITY_KEY, String(Date.now()));
       document.getElementById("authGuardView").classList.add("hidden");
       document.getElementById("protectedMain").classList.remove("hidden");
       document.getElementById("headerActions").classList.remove("hidden");
       document.getElementById("authUserBadge").innerText = email;
       document.getElementById("headerDot").className = "w-3.5 h-3.5 bg-emerald-500 rounded-full animate-pulse";
-      recordUserActivity();
       startIdleWatcher();
+      if (!wasAuthorized) {
+        fetchDocumentLogs();
+      }
     }
 
     async function enforceSession() {
@@ -420,9 +424,9 @@
           showAuthGuard();
           return null;
         }
+        // Reset stale activity timestamp upon valid active session entry
         if (hasExceededIdleTimeout()) {
-          await performAutoLogoutDueToInactivity();
-          return null;
+          localStorage.setItem(LAST_ACTIVITY_KEY, String(Date.now()));
         }
         showProtectedDashboard(session.user.email);
         return session.user;
@@ -440,32 +444,26 @@
       showAuthGuard("You have signed out. Please log in again to view the dashboard.");
     }
 
-    window.addEventListener("DOMContentLoaded", async () => {
-      const user = await enforceSession();
-      if (user) {
-        await fetchDocumentLogs();
-      }
-    });
-
-    supabaseClient.auth.onAuthStateChange(async (_event, session) => {
+    supabaseClient.auth.onAuthStateChange(async (event, session) => {
       if (session && session.user && session.user.email) {
-        if (hasExceededIdleTimeout()) {
-          await performAutoLogoutDueToInactivity();
-          return;
+        if (event === "SIGNED_IN" || event === "INITIAL_SESSION") {
+          localStorage.setItem(LAST_ACTIVITY_KEY, String(Date.now()));
         }
-        const wasAuthorized = isAuthorized;
         showProtectedDashboard(session.user.email);
-        if (!wasAuthorized) {
-          await fetchDocumentLogs();
-        }
-      } else {
+      } else if (event === "SIGNED_OUT") {
         showAuthGuard();
       }
     });
 
+    window.addEventListener("DOMContentLoaded", async () => {
+      await enforceSession();
+    });
+
     async function fetchDocumentLogs() {
-      const user = await enforceSession();
-      if (!user || !isAuthorized) return;
+      if (!isAuthorized) {
+        const user = await enforceSession();
+        if (!user || !isAuthorized) return;
+      }
       recordUserActivity();
 
       try {
@@ -733,3 +731,6 @@
 
 </body>
 </html>
+```[cite: 2]
+
+Does this resolve the 401 screen on first login, or is `index.html` redirecting before the session finishes persisting?
