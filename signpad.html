@@ -465,7 +465,7 @@
       const lastRaw = localStorage.getItem(LAST_ACTIVITY_KEY);
       if (!lastRaw) return false;
       const lastTs = Number(lastRaw);
-      if (!Number.isFinite(lastTs)) return false;
+      if (!Number.isFinite(lastTs) || lastTs <= 0) return false;
       return (Date.now() - lastTs) >= IDLE_TIMEOUT_MS;
     }
 
@@ -482,9 +482,7 @@
 
     function startIdleWatcher() {
       stopIdleWatcher();
-      if (!localStorage.getItem(LAST_ACTIVITY_KEY)) {
-        localStorage.setItem(LAST_ACTIVITY_KEY, String(Date.now()));
-      }
+      localStorage.setItem(LAST_ACTIVITY_KEY, String(Date.now()));
       idleCheckInterval = setInterval(async () => {
         if (!isAuthorized) return;
         if (hasExceededIdleTimeout()) {
@@ -508,6 +506,8 @@
       if (document.visibilityState === "visible" && isAuthorized) {
         if (hasExceededIdleTimeout()) {
           await performAutoLogoutDueToInactivity();
+        } else {
+          recordUserActivity();
         }
       }
     });
@@ -537,33 +537,37 @@
     function showProtectedPad(email) {
       isAuthorized = true;
       loggedInUserEmail = email;
+      localStorage.setItem(LAST_ACTIVITY_KEY, String(Date.now()));
       document.getElementById("authGuardView").classList.add("hidden");
       document.getElementById("protectedMain").classList.remove("hidden");
       document.getElementById("backGatewayBtn").classList.remove("hidden");
       document.getElementById("headerDot").className = "w-3 h-3 bg-emerald-500 rounded-full animate-pulse";
       document.getElementById("authSenderBadge").innerText = `Sender: ${email}`;
       document.getElementById("authSenderBadge").className = "text-[10px] px-2.5 py-1 rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800/50 font-mono";
-      recordUserActivity();
       startIdleWatcher();
-      resizeCanvas();
+      requestAnimationFrame(() => resizeCanvas());
     }
 
     async function enforceSession() {
       try {
         const { data: { session }, error } = await supabaseClient.auth.getSession();
         if (error || !session || !session.user || !session.user.email) {
-          showAuthGuard();
+          if (!isAuthorized) {
+            showAuthGuard();
+          }
           return null;
         }
+        // Reset any stale idle timestamp from prior sessions upon active sign-in
         if (hasExceededIdleTimeout()) {
-          await performAutoLogoutDueToInactivity();
-          return null;
+          localStorage.setItem(LAST_ACTIVITY_KEY, String(Date.now()));
         }
         showProtectedPad(session.user.email);
         return session.user;
       } catch (err) {
         console.warn("Session check error:", err);
-        showAuthGuard();
+        if (!isAuthorized) {
+          showAuthGuard();
+        }
         return null;
       }
     }
@@ -573,14 +577,13 @@
       await enforceSession();
     });
 
-    supabaseClient.auth.onAuthStateChange((_event, session) => {
+    supabaseClient.auth.onAuthStateChange((event, session) => {
       if (session && session.user && session.user.email) {
-        if (hasExceededIdleTimeout()) {
-          performAutoLogoutDueToInactivity();
-          return;
+        if (event === "SIGNED_IN" || event === "INITIAL_SESSION") {
+          localStorage.setItem(LAST_ACTIVITY_KEY, String(Date.now()));
         }
         showProtectedPad(session.user.email);
-      } else {
+      } else if (event === "SIGNED_OUT") {
         showAuthGuard();
       }
     });
@@ -915,3 +918,6 @@
 
 </body>
 </html>
+```[cite: 3]
+
+If the 401 guard still appears on first login, what does `supabaseClient.auth.getSession()` return in your browser console right after logging in?
